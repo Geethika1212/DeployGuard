@@ -62,6 +62,7 @@ def build_csv_summary(audit_detail: dict[str, Any]) -> str:
             "Error Details",
             "Business Impact",
             "Fix Suggestion",
+            "Failure Type",
         ]
     )
     for r in cleaned.get("results", []):
@@ -84,6 +85,7 @@ def build_csv_summary(audit_detail: dict[str, Any]) -> str:
                 r.get("error_details", ""),
                 r.get("business_impact", ""),
                 r.get("fix_suggestion", ""),
+                r.get("failure_type") or (r.get("request_summary") or {}).get("failure_type") or "",
             ]
         )
     return buf.getvalue()
@@ -278,6 +280,7 @@ def build_pdf_report(audit_detail: dict[str, Any]) -> bytes:
                 4.8,
                 _safe_pdf_text(
                     f"   Endpoint: {d.get('method', '')} {d.get('endpoint', '')}\n"
+                    f"   Failure Type: {d.get('failure_type') or (d.get('request_summary') or {}).get('failure_type') or 'api_failure'}\n"
                     f"   Expected: {d.get('expected_result', '')}\n"
                     f"   Actual: {d.get('actual_result', '')}\n"
                     f"   Details: {d.get('error_details', '')}"
@@ -331,6 +334,17 @@ def build_pdf_report(audit_detail: dict[str, Any]) -> bytes:
         pdf.cell(col_w[3], 5.5, _safe_pdf_text(r.get("severity", "")), border=1)
         pdf.cell(col_w[4], 5.5, code, border=1)
         pdf.cell(col_w[5], 5.5, lat, border=1, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+    if len(results) > 150:
+        pdf.set_x(pdf.l_margin)
+        pdf.set_font("Helvetica", "I", 7.5)
+        pdf.cell(
+            full_w,
+            5,
+            f"Note: Showing first 150 of {len(results)} total results. Export JSON or CSV for the complete dataset.",
+            new_x=XPos.LMARGIN,
+            new_y=YPos.NEXT,
+        )
 
     pdf.ln(4)
     pdf.set_x(pdf.l_margin)

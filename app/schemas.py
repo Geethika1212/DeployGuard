@@ -177,6 +177,8 @@ class ContractFreeAuditRequest(BaseModel):
     max_latency_ms: float | None = Field(default=None, gt=0)
     latency_enforcement: LatencyEnforcement = "mandatory"
     min_health_score: float = Field(default=100.0, ge=100.0, le=100.0)
+    environment: str | None = None
+    allow_destructive: bool = False
     save_history: bool = True
 
 
@@ -198,6 +200,9 @@ class ContractBasedAuditRequest(BaseModel):
     min_health_score: float = Field(default=100.0, ge=100.0, le=100.0)
     business_mappings: dict[str, dict[str, str]] = Field(default_factory=dict)
     selected_case_ids: list[str] | None = None
+    request_fixtures: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    environment: str | None = None
+    allow_destructive: bool = False
     save_history: bool = True
 
 
@@ -206,6 +211,7 @@ class PreviewCasesRequest(BaseModel):
     contract_content: str | None = None
     contract_format: Literal["json", "yaml", "auto"] = "auto"
     run_edge_cases: bool = True
+    request_fixtures: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
 class DefectLabRunRequest(BaseModel):
@@ -231,6 +237,6 @@ class SettingsUpdate(BaseModel):
     default_max_latency_ms: float | None = Field(default=None, gt=0)
     default_latency_enforcement: LatencyEnforcement | None = None
     min_health_score: float | None = Field(default=None, ge=100.0, le=100.0)
-    block_on_critical: bool | None = None
+    block_on_critical: Literal[True] | None = None
     allow_http: bool | None = None
     default_latency_samples: int | None = Field(default=None, ge=1, le=10)

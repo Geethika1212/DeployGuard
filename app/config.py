@@ -48,6 +48,16 @@ class Settings:
     # Secret encryption key (optional env var; otherwise persisted locally in data/)
     SECRET_KEY: str = os.getenv("SECRET_KEY", "")
 
+    # Administrator-only trusted local staging mode (exact loopback origins only; never editable via API/UI)
+    ALLOW_TRUSTED_LOCAL_STAGING: bool = (
+        os.getenv("ALLOW_TRUSTED_LOCAL_STAGING", "false").strip().lower() in ("1", "true", "yes")
+    )
+    TRUSTED_LOCAL_STAGING_ORIGINS: tuple[str, ...] = tuple(
+        item.strip().rstrip("/")
+        for item in os.getenv("TRUSTED_LOCAL_STAGING_ORIGINS", "").split(",")
+        if item.strip()
+    )
+
     def ensure_dirs(self) -> None:
         self.DATA_DIR.mkdir(parents=True, exist_ok=True)
         self.DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)

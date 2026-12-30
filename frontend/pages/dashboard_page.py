@@ -105,7 +105,7 @@ def render(client: APIClient) -> None:
     with k3:
         score_disp = metrics["latest_health_score_display"]
         sc = metrics["latest_health_score"]
-        score_col = "#64748b" if sc is None else ("#16a34a" if sc >= 80 else "#dc2626")
+        score_col = "#64748b" if sc is None else ("#16a34a" if sc >= 100.0 else "#dc2626")
         kpi_card("Latest Health", score_disp, "Mandatory pass rate", score_col)
     with k4:
         kpi_card(

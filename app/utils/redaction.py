@@ -38,12 +38,25 @@ SENSITIVE_KEY_NAMES = {
     "secret",
     "client_secret",
     "api_key",
+    "api_key_value",
     "apikey",
     "key_value",
     "authorization",
     "credential",
     "credentials",
 }
+
+SENSITIVE_QUERY_FRAGMENTS = (
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "apikey",
+    "api-key",
+    "api_key",
+    "auth",
+    "sig",
+)
 
 _BEARER_PATTERN = re.compile(r"(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE)
 _BASIC_PATTERN = re.compile(r"(Basic\s+)[A-Za-z0-9+/=]{6,}", re.IGNORECASE)
@@ -115,7 +128,18 @@ def redact_url(url: str) -> str:
             return url
         pairs = parse_qsl(parsed.query, keep_blank_values=True)
         clean_pairs = [
-            (k, REDACTED if k.lower() in SENSITIVE_KEY_NAMES else v)
+            (
+                k,
+                REDACTED
+                if (
+                    k.lower() in SENSITIVE_KEY_NAMES
+                    or k.lower() == "key"
+                    or k.lower().endswith("_key")
+                    or k.lower().endswith("-key")
+                    or any(frag in k.lower() for frag in SENSITIVE_QUERY_FRAGMENTS)
+                )
+                else v,
+            )
             for k, v in pairs
         ]
         return urlunparse(parsed._replace(query=urlencode(clean_pairs)))
@@ -179,7 +203,7 @@ def collect_secrets_from_auth(auth_config: dict[str, Any] | None) -> list[str]:
     if not auth_config:
         return []
     secrets: list[str] = []
-    for key in ("token", "password", "api_key", "key_value", "secret"):
+    for key in ("token", "password", "api_key", "api_key_value", "key_value", "secret"):
         val = auth_config.get(key)
         if isinstance(val, str) and len(val) >= 4:
             secrets.append(val)

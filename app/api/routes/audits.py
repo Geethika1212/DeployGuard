@@ -8,8 +8,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.engine.contract_validator import ContractValidationError, parse_and_validate_openapi
+from app.engine.contract_validator import ContractValidationError, extract_operations, parse_and_validate_openapi
 from app.engine.edge_case_generator import generate_contract_test_cases
+from app.engine.request_fixtures import validate_fixtures_map
 from app.engine.tester import execute_contract_based_audit, execute_contract_free_audit
 from app.engine.url_security import validate_url
 from app.models import AuditRun, Contract, EndpointTestCase
@@ -137,14 +138,26 @@ def preview_generated_cases(
     except ContractValidationError as exc:
         raise HTTPException(status_code=400, detail={"message": str(exc), "errors": exc.errors}) from exc
 
-    cases = generate_contract_test_cases(doc, include_edge_cases=payload.run_edge_cases)
+    ops = extract_operations(doc)
+    fixture_validation = validate_fixtures_map(ops, payload.request_fixtures or None)
+    cases = generate_contract_test_cases(
+        doc,
+        include_edge_cases=payload.run_edge_cases,
+        fixtures=payload.request_fixtures or None,
+    )
     # Strip full response_schema from preview list to keep payload readable
     preview = [
         {k: v for k, v in c.items() if k != "response_schema"}
         | {"has_response_schema": bool(c.get("response_schema"))}
         for c in cases
     ]
-    return {"format": detected_fmt, "contract_summary": summary, "total_cases": len(preview), "cases": preview}
+    return {
+        "format": detected_fmt,
+        "contract_summary": summary,
+        "total_cases": len(preview),
+        "fixture_validation": fixture_validation,
+        "cases": preview,
+    }
 
 
 @router.post("/audits/contract-free")
@@ -207,6 +220,7 @@ def run_contract_free(
             detail="Provide at least one request configuration or saved test case ID.",
         )
 
+    effective_env = payload.environment or (project.environment if project else "Staging")
     execution = execute_contract_free_audit(
         req_items,
         timeout_seconds=payload.timeout_seconds or app_cfg["default_timeout_seconds"],
@@ -215,6 +229,8 @@ def run_contract_free(
         min_health_score=payload.min_health_score,
         block_on_critical=bool(app_cfg["block_on_critical"]),
         allow_http=bool(app_cfg["allow_http"]),
+        environment=effective_env,
+        allow_destructive=bool(payload.allow_destructive),
         business_mappings=business_mappings,
     )
 
@@ -299,6 +315,7 @@ def run_contract_based(
         **(payload.business_mappings or {}),
     }
 
+    effective_env = payload.environment or (project.environment if project else "Staging")
     try:
         execution = execute_contract_based_audit(
             target_url=payload.target_url,
@@ -317,6 +334,9 @@ def run_contract_based(
             allow_http=bool(app_cfg["allow_http"]),
             business_mappings=merged_mappings,
             selected_case_ids=payload.selected_case_ids,
+            fixtures=payload.request_fixtures or None,
+            environment=effective_env,
+            allow_destructive=bool(payload.allow_destructive),
         )
     except ContractValidationError as exc:
         raise HTTPException(status_code=400, detail={"message": str(exc), "errors": exc.errors}) from exc
@@ -335,6 +355,9 @@ def run_contract_based(
         "timeout_seconds": payload.timeout_seconds or app_cfg["default_timeout_seconds"],
         "min_health_score": payload.min_health_score,
         "selected_case_ids": payload.selected_case_ids,
+        "request_fixtures": redact_data(payload.request_fixtures or {}),
+        "environment": effective_env,
+        "allow_destructive": bool(payload.allow_destructive),
         "auth_type": str(auth_cfg.get("type", "none")),
     } if contract_v2_id is not None else None
 
@@ -480,8 +503,11 @@ def rerun_audit(
             min_health_score=float(replay.get("min_health_score", 100.0)),
             block_on_critical=bool(app_cfg["block_on_critical"]),
             allow_http=bool(app_cfg["allow_http"]),
+            environment=str(replay.get("environment") or (project.environment if project else "Staging")),
+            allow_destructive=bool(replay.get("allow_destructive", False)),
             business_mappings=(project.business_mappings_json or {}) if project else {},
             selected_case_ids=replay.get("selected_case_ids"),
+            fixtures=replay.get("request_fixtures") or None,
         )
         saved = audit_service.save_audit_run(
             db,

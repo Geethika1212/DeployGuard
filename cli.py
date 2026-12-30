@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -26,20 +28,56 @@ from app.utils.redaction import decrypt_dict, redact_data
 from mock_api.server import run_defect_lab_simulation
 
 
+_ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def _resolve_env_secrets(obj: Any) -> Any:
+    """Safely interpolate ${ENV_VAR} placeholders in CLI JSON config values.
+
+    Fails fast with ValueError if any referenced environment variable is unset or empty,
+    without printing or logging secret values.
+    """
+    if isinstance(obj, str):
+        def _replace(match: re.Match[str]) -> str:
+            var_name = match.group(1)
+            val = os.getenv(var_name)
+            if val is None or val == "":
+                raise ValueError(
+                    f"Missing or empty environment variable '{var_name}' referenced in audit config."
+                )
+            return val
+
+        return _ENV_VAR_RE.sub(_replace, obj)
+    if isinstance(obj, list):
+        return [_resolve_env_secrets(item) for item in obj]
+    if isinstance(obj, dict):
+        return {k: _resolve_env_secrets(v) for k, v in obj.items()}
+    return obj
+
+
 def _run_from_config(
     cfg_path: Path,
     save_history: bool,
     min_score_override: float | None = None,
+    *,
+    allow_destructive_override: bool = False,
+    environment_override: str | None = None,
 ) -> dict[str, Any]:
-    raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+    raw = _resolve_env_secrets(json.loads(cfg_path.read_text(encoding="utf-8")))
     mode = raw.get("mode", "contract_free")
     cfg_min_score = raw.get("min_health_score")
     if cfg_min_score is not None:
         validate_strict_min_health_score(float(cfg_min_score), source=f"config file '{cfg_path}'")
     if min_score_override is not None:
         validate_strict_min_health_score(float(min_score_override), source="--min-health-score")
+    if raw.get("block_on_critical") is False:
+        raise ValueError("Strict release policy violation: block_on_critical cannot be disabled.")
     min_score = STRICT_MIN_HEALTH_SCORE
     timeout = float(raw.get("timeout_seconds", 10.0))
+    allow_http = bool(raw.get("allow_http", True))
+    environment = str(environment_override or raw.get("environment") or "Staging")
+    allow_destructive = bool(allow_destructive_override or raw.get("allow_destructive", False))
+    latency_enforcement = str(raw.get("latency_enforcement") or "mandatory")
 
     if mode == "contract_free":
         requests_list = raw.get("requests") or []
@@ -48,7 +86,12 @@ def _run_from_config(
         execution = execute_contract_free_audit(
             requests_list,
             timeout_seconds=timeout,
+            default_max_latency_ms=raw.get("max_latency_ms"),
+            default_latency_enforcement=latency_enforcement,
             min_health_score=min_score,
+            allow_http=allow_http,
+            environment=environment,
+            allow_destructive=allow_destructive,
             business_mappings=raw.get("business_mappings") or {},
         )
         target_url = requests_list[0].get("url", "")
@@ -64,6 +107,11 @@ def _run_from_config(
             baseline_content = (cfg_path.parent / raw["baseline_contract_file"]).read_text(
                 encoding="utf-8"
             )
+        fixtures = raw.get("request_fixtures")
+        if raw.get("request_fixtures_file") and not fixtures:
+            fixtures = _resolve_env_secrets(
+                json.loads((cfg_path.parent / raw["request_fixtures_file"]).read_text(encoding="utf-8"))
+            )
         target_url = raw.get("target_url", "")
         if not target_url:
             raise ValueError("Contract-based config requires 'target_url'.")
@@ -76,8 +124,13 @@ def _run_from_config(
             run_edge_cases=bool(raw.get("run_edge_cases", True)),
             latency_samples=int(raw.get("latency_samples", 2)),
             max_latency_ms=raw.get("max_latency_ms"),
+            latency_enforcement=latency_enforcement,
             timeout_seconds=timeout,
             min_health_score=min_score,
+            allow_http=allow_http,
+            fixtures=fixtures or None,
+            environment=environment,
+            allow_destructive=allow_destructive,
             business_mappings=raw.get("business_mappings") or {},
         )
     else:
@@ -104,6 +157,8 @@ def _run_from_project(
     mode_override: str | None,
     min_score_override: float | None,
     save_history: bool,
+    allow_destructive_override: bool = False,
+    environment_override: str | None = None,
 ) -> dict[str, Any]:
     init_db()
     with db_session() as db:
@@ -155,6 +210,8 @@ def _run_from_project(
                 min_health_score=min_score,
                 block_on_critical=bool(app_cfg["block_on_critical"]),
                 allow_http=bool(app_cfg["allow_http"]),
+                environment=str(environment_override or project.environment or "Staging"),
+                allow_destructive=bool(allow_destructive_override),
                 business_mappings=project.business_mappings_json or {},
             )
             contract_v1_id = baseline.id if baseline else None
@@ -203,6 +260,8 @@ def _run_from_project(
                 min_health_score=min_score,
                 block_on_critical=bool(app_cfg["block_on_critical"]),
                 allow_http=bool(app_cfg["allow_http"]),
+                environment=str(environment_override or project.environment or "Staging"),
+                allow_destructive=bool(allow_destructive_override),
                 business_mappings=project.business_mappings_json or {},
             )
             contract_v1_id = None
@@ -228,7 +287,7 @@ def _run_from_project(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Pre-Deploy API Contract & Health Tester CLI (CI/CD Release Gate)"
+        description="DeployGuard — Pre-Deploy API Contract & Health Tester CLI (CI/CD Release Gate)"
     )
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--config", type=Path, help="Path to JSON audit configuration file.")
@@ -274,6 +333,23 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Retained for CI/CD compatibility (WARN always exits with code 1 under strict policy).",
     )
+    parser.add_argument(
+        "--csv-output",
+        type=Path,
+        default=None,
+        help="Optional path to write a CSV summary report.",
+    )
+    parser.add_argument(
+        "--environment",
+        type=str,
+        default=None,
+        help="Target environment label (e.g., Staging, Development, Production). Production always blocks destructive operations.",
+    )
+    parser.add_argument(
+        "--allow-destructive",
+        action="store_true",
+        help="Explicitly authorize destructive (DELETE) tests against isolated non-production targets.",
+    )
     return parser
 
 
@@ -291,6 +367,8 @@ def main(argv: list[str] | None = None) -> int:
                 args.config,
                 save_history=save_history,
                 min_score_override=args.min_health_score,
+                allow_destructive_override=args.allow_destructive,
+                environment_override=args.environment,
             )
         elif args.lab_variant is not None:
             execution = run_defect_lab_simulation(
@@ -322,13 +400,15 @@ def main(argv: list[str] | None = None) -> int:
                 mode_override=args.mode,
                 min_score_override=args.min_health_score,
                 save_history=save_history,
+                allow_destructive_override=args.allow_destructive,
+                environment_override=args.environment,
             )
     except (FileNotFoundError, ValueError, ContractValidationError, json.JSONDecodeError) as exc:
         err_payload = {"error": str(exc), "release_decision": "ERROR"}
         print(json.dumps(err_payload, indent=2), file=sys.stderr)
         return 2
     except Exception as exc:
-        err_payload = {"error": f"Unexpected execution error: {exc}", "release_decision": "ERROR"}
+        err_payload = {"error": f"Unexpected execution error: {type(exc).__name__}", "release_decision": "ERROR"}
         print(json.dumps(err_payload, indent=2), file=sys.stderr)
         return 2
 
@@ -339,6 +419,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.pdf_output:
         args.pdf_output.parent.mkdir(parents=True, exist_ok=True)
         args.pdf_output.write_bytes(report_service.build_pdf_report(result))
+    if args.csv_output:
+        args.csv_output.parent.mkdir(parents=True, exist_ok=True)
+        args.csv_output.write_text(report_service.build_csv_summary(result), encoding="utf-8")
 
     print(json_text)
 

@@ -324,6 +324,7 @@ def get_app_settings(db: Session) -> dict[str, Any]:
     for row in rows:
         out[row.key] = row.value_json
     out["min_health_score"] = enforce_strict_min_health_score(out.get("min_health_score"))
+    out["block_on_critical"] = True
     return out
 
 
@@ -333,6 +334,8 @@ def update_app_settings(db: Session, updates: dict[str, Any]) -> dict[str, Any]:
             continue
         if key == "min_health_score":
             val = validate_strict_min_health_score(val, source="settings")
+        if key == "block_on_critical" and not bool(val):
+            raise ValueError("Strict release policy violation: block_on_critical cannot be disabled.")
         existing = db.get(AppSetting, key)
         if existing:
             existing.value_json = val

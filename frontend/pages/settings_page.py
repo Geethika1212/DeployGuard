@@ -128,10 +128,13 @@ def render(client: APIClient) -> None:
         )
 
         c7, c8 = st.columns(2)
-        block_critical = c7.checkbox(
-            "Always BLOCK release on critical failure (even with high health score)",
-            value=bool(cfg.get("block_on_critical", True)),
+        c7.checkbox(
+            "Always BLOCK release on critical failure (Locked — Strict Policy)",
+            value=True,
+            disabled=True,
+            help="Enforced centrally across backend, CLI, and UI; cannot be disabled.",
         )
+        block_critical = True
         allow_http = c8.checkbox(
             "Allow plain http:// staging URLs (uncheck to require HTTPS only)",
             value=bool(cfg.get("allow_http", True)),
@@ -156,6 +159,27 @@ def render(client: APIClient) -> None:
                 st.rerun()
             except BackendError as exc:
                 st.error(str(exc))
+
+    tls_info = cfg.get("trusted_local_staging") or {}
+    st.markdown('<div class="qa-section-title">Trusted Local Staging Mode (Admin Environment Only — Read-Only)</div>', unsafe_allow_html=True)
+    if tls_info.get("enabled") and tls_info.get("origins"):
+        st.success(
+            "Enabled via server environment (`ALLOW_TRUSTED_LOCAL_STAGING=true`). "
+            "Authorized exact loopback origins: " + ", ".join(f"`{o}`" for o in tls_info["origins"])
+        )
+    elif tls_info.get("enabled"):
+        st.warning("Enabled, but no valid loopback origins are configured in `TRUSTED_LOCAL_STAGING_ORIGINS`.")
+    else:
+        st.info(
+            "Disabled (default). All localhost/loopback targets are blocked by SSRF policy. "
+            "To authorize specific local staging servers, set `ALLOW_TRUSTED_LOCAL_STAGING=true` and "
+            "`TRUSTED_LOCAL_STAGING_ORIGINS` before starting the backend or CLI."
+        )
+    if tls_info.get("rejected_entries"):
+        st.warning(
+            "Ignored invalid/non-loopback allowlist entries: "
+            + ", ".join(f"`{e}`" for e in tls_info["rejected_entries"])
+        )
 
     st.markdown('<div class="qa-section-title">Security Guarantees (Always Enforced)</div>', unsafe_allow_html=True)
     st.markdown(

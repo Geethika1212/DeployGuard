@@ -1,4 +1,4 @@
-name: Pre-Deploy API Contract & Health Audit
+name: DeployGuard Pre-Deploy API Quality Gate
 
 on:
   push:
@@ -6,8 +6,22 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      gate_variant:
+        description: "Simulation variant for quality gate demo (clean = PASS, all_defects = BLOCK)"
+        required: false
+        default: "clean"
+        type: choice
+        options:
+          - clean
+          - all_defects
+
+permissions:
+  contents: read
+
 jobs:
   api-quality-gate:
+    name: API Quality Gate (Strict 100%)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -16,31 +30,77 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run automated unit & engine tests
-        run: pytest -v
+      - name: Run automated test suite
+        run: pytest -p no:cacheprovider -v
 
-      # Example: Run Defect Simulation Lab verification (offline-safe reference check with strict 100% gate)
-      - name: Verify testing engine against clean lab reference
+      - name: Execute DeployGuard strict quality gate (exit 0=PASS, 1=WARN/BLOCK)
+        env:
+          GATE_VARIANT: ${{ github.event_name == 'workflow_dispatch' && inputs.gate_variant || 'clean' }}
         run: |
-          python cli.py --lab-variant clean --min-health-score 100 --fail-on-warn --no-save --output reports/lab_clean.json --pdf-output reports/lab_clean.pdf
+          python cli.py \
+            --lab-variant "${GATE_VARIANT}" \
+            --min-health-score 100 \
+            --fail-on-warn \
+            --no-save \
+            --output reports/api_audit.json \
+            --csv-output reports/api_audit.csv \
+            --pdf-output reports/api_audit.pdf
 
-      # Example: Audit a real staging API from JSON config (replace config/sample_audit_config.json with your staging config)
-      # - name: Run pre-deploy staging API audit
-      #   env:
-      #     API_TEST_TOKEN: ${{ secrets.STAGING_API_TOKEN }}
-      #   run: |
-      #     python cli.py --config config/staging_audit.json --min-health-score 100 --fail-on-warn --no-save --output reports/staging_audit.json --pdf-output reports/staging_audit.pdf
+      # Optional: Run against a live staging API when STAGING_AUDIT_CONFIG repo variable is set
+      - name: Run staging API audit (when configured)
+        if: ${{ vars.STAGING_AUDIT_CONFIG != '' }}
+        env:
+          API_TEST_TOKEN: ${{ secrets.STAGING_API_TOKEN }}
+          STAGING_AUDIT_CONFIG: ${{ vars.STAGING_AUDIT_CONFIG }}
+        run: |
+          python cli.py \
+            --config "${STAGING_AUDIT_CONFIG}" \
+            --min-health-score 100 \
+            --fail-on-warn \
+            --no-save \
+            --output reports/staging_audit.json \
+            --csv-output reports/staging_audit.csv \
+            --pdf-output reports/staging_audit.pdf
 
       - name: Upload audit reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: api-audit-reports
+          name: deployguard-audit-reports
           path: reports/
+
+  deploy-staging:
+    name: Deploy to Isolated Staging (Gated)
+    needs: api-quality-gate
+    if: ${{ needs.api-quality-gate.result == 'success' && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Record approved staging deployment manifest (simulated target)
+        run: |
+          mkdir -p deploy_out
+          cat <<EOF > deploy_out/release_manifest.json
+          {
+            "status": "DEPLOYED_SIMULATED_STAGING",
+            "commit": "${{ github.sha }}",
+            "ref": "${{ github.ref }}",
+            "gate_job": "api-quality-gate",
+            "gate_result": "${{ needs.api-quality-gate.result }}"
+          }
+          EOF
+          cat deploy_out/release_manifest.json
+
+      - name: Upload deployment manifest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-release-manifest
+          path: deploy_out/release_manifest.json

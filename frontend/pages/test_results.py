@@ -221,7 +221,8 @@ def render(client: APIClient) -> None:
                 with st.expander(header_label, expanded=(d["severity"] == "critical" or d["is_mandatory"])):
                     st.markdown(
                         f"{status_badge_html(cls_tag)} &nbsp; {status_badge_html(d['status'])} &nbsp; "
-                        f"{status_badge_html(d['severity'])} &nbsp; `{d['method']} {d['endpoint']}`",
+                        f"{status_badge_html(d['severity'])} &nbsp; "
+                        f"`{d.get('failure_type', 'api_failure')}` &nbsp; `{d['method']} {d['endpoint']}`",
                         unsafe_allow_html=True,
                     )
                     st.markdown(f"**Expected:** {d['expected_result']}")
@@ -269,6 +270,7 @@ def render(client: APIClient) -> None:
                 [
                     {
                         "Classification": r.get("check_classification", "MANDATORY"),
+                        "Failure Type": r.get("failure_type", "none"),
                         "Status": r["status"],
                         "Severity": r["severity"].upper(),
                         "Category": r["category"],
@@ -295,7 +297,7 @@ def render(client: APIClient) -> None:
             st.markdown(
                 f"{status_badge_html(tc.get('check_classification', 'MANDATORY'))} &nbsp; "
                 f"{status_badge_html(tc['status'])} &nbsp; {status_badge_html(tc['severity'])} &nbsp; "
-                f"`{tc['method']} {tc['endpoint']}`",
+                f"`{tc.get('failure_type', 'none')}` &nbsp; `{tc['method']} {tc['endpoint']}`",
                 unsafe_allow_html=True,
             )
             ic1, ic2 = st.columns(2)
@@ -303,6 +305,11 @@ def render(client: APIClient) -> None:
             ic2.markdown(f"**Actual Result:**\n{tc['actual_result']}")
             if tc.get("error_details"):
                 st.error(f"**Error / Reason Details:** {tc['error_details']}")
+            if tc.get("business_impact"):
+                if tc["status"] == "PASS":
+                    st.caption(f"**Business Impact:** {tc['business_impact']}")
+                else:
+                    st.warning(f"**Business Impact:** {tc['business_impact']}")
             if tc.get("fix_suggestion"):
                 st.info(f"**Actionable Fix Suggestion:** {tc['fix_suggestion']}")
             if tc.get("request_summary"):

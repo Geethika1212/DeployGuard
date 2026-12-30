@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 
 from app.config import settings
-from app.engine.fix_hints import generate_fix_suggestion
+from app.engine.fix_hints import generate_business_impact, generate_fix_suggestion
 from app.engine.url_security import ResponseTooLargeError, URLSecurityError, safe_request
 from app.utils.redaction import redact_headers, redact_text, redact_url
 
@@ -29,11 +29,14 @@ def measure_endpoint_latency(
     headers: dict[str, str] | None = None,
     params: dict[str, Any] | None = None,
     json_body: Any = None,
+    data: Any = None,
     samples: int = 3,
     max_latency_ms: float | None = None,
     latency_enforcement: str = "mandatory",
     timeout_seconds: float | None = None,
+    allow_http: bool = True,
     business_impact: str = "",
+    feature_name: str = "",
     secrets: list[str] | None = None,
     client: httpx.Client | None = None,
     in_process_transport: bool = False,
@@ -57,7 +60,9 @@ def measure_endpoint_latency(
                 headers=headers,
                 params=params,
                 json_body=json_body,
+                data=data,
                 timeout_seconds=timeout_seconds,
+                allow_http=allow_http,
                 client=client,
                 in_process_transport=in_process_transport,
             )
@@ -106,41 +111,68 @@ def measure_endpoint_latency(
     }
 
     if blocked_error:
+        expected_str = f"<= {max_latency_ms:.0f} ms" if max_latency_ms else "Reachable latency measurement"
+        actual_str = "BLOCKED by security policy"
         result = {
             "case_name": f"{method.upper()} {endpoint} — Latency check ({count} sample(s))",
             "category": "latency",
             "endpoint": endpoint,
             "method": method.upper(),
             "request_summary": req_summary,
-            "expected_result": f"<= {max_latency_ms:.0f} ms" if max_latency_ms else "Reachable latency measurement",
-            "actual_result": "BLOCKED by security policy",
+            "expected_result": expected_str,
+            "actual_result": actual_str,
             "status": "BLOCKED",
             "severity": "critical",
             "is_mandatory": True,
             "status_code": None,
             "latency_ms": None,
             "error_details": blocked_error,
-            "business_impact": business_impact,
+            "business_impact": generate_business_impact(
+                "latency",
+                "BLOCKED",
+                endpoint,
+                method,
+                error_details=blocked_error,
+                expected_result=expected_str,
+                actual_result=actual_str,
+                feature_name=feature_name,
+                is_mandatory=True,
+                custom_impact=business_impact,
+            ),
             "fix_suggestion": generate_fix_suggestion("latency", "BLOCKED", blocked_error, endpoint, method),
         }
         return stats, result
 
     if not latencies:
+        expected_str = f"<= {max_latency_ms:.0f} ms" if max_latency_ms else "Reachable latency measurement"
+        actual_str = "ERROR (no successful responses measured)"
         result = {
             "case_name": f"{method.upper()} {endpoint} — Latency check ({count} sample(s))",
             "category": "latency",
             "endpoint": endpoint,
             "method": method.upper(),
             "request_summary": req_summary,
-            "expected_result": f"<= {max_latency_ms:.0f} ms" if max_latency_ms else "Reachable latency measurement",
-            "actual_result": "ERROR (no successful responses measured)",
+            "expected_result": expected_str,
+            "actual_result": actual_str,
             "status": "ERROR",
             "severity": "high",
             "is_mandatory": True,
             "status_code": last_code,
             "latency_ms": None,
             "error_details": last_error or "Could not collect any latency sample.",
-            "business_impact": business_impact,
+            "business_impact": generate_business_impact(
+                "latency",
+                "ERROR",
+                endpoint,
+                method,
+                error_details=last_error,
+                expected_result=expected_str,
+                actual_result=actual_str,
+                status_code=last_code,
+                feature_name=feature_name,
+                is_mandatory=True,
+                custom_impact=business_impact,
+            ),
             "fix_suggestion": generate_fix_suggestion("latency", "ERROR", last_error, endpoint, method),
         }
         return stats, result
@@ -160,7 +192,7 @@ def measure_endpoint_latency(
             "status_code": last_code,
             "latency_ms": avg_ms,
             "error_details": "Observed latency recorded, but no maximum latency threshold was configured.",
-            "business_impact": business_impact,
+            "business_impact": "",
             "fix_suggestion": "",
         }
         return stats, result
@@ -184,22 +216,37 @@ def measure_endpoint_latency(
         sev = "medium"
         classification = "WARNING"
 
+    st_val = "PASS" if passed else "FAIL"
+    expected_str = f"Observed p95 <= {max_latency_ms:.1f} ms ({enforcement})"
+    actual_str = f"avg {avg_ms:.1f} ms | min {min_ms:.1f} ms | max {max_ms:.1f} ms | p95 {p95_ms:.1f} ms"
     result = {
         "case_name": f"{method.upper()} {endpoint} — Latency threshold [{enforcement}] ({count} sample(s))",
         "category": "latency",
         "endpoint": endpoint,
         "method": method.upper(),
         "request_summary": req_summary,
-        "expected_result": f"Observed p95 <= {max_latency_ms:.1f} ms ({enforcement})",
-        "actual_result": f"avg {avg_ms:.1f} ms | min {min_ms:.1f} ms | max {max_ms:.1f} ms | p95 {p95_ms:.1f} ms",
-        "status": "PASS" if passed else "FAIL",
+        "expected_result": expected_str,
+        "actual_result": actual_str,
+        "status": st_val,
         "severity": sev,
         "is_mandatory": is_mandatory_check,
         "check_classification": classification,
         "status_code": last_code,
         "latency_ms": p95_ms,
         "error_details": err,
-        "business_impact": business_impact,
-        "fix_suggestion": generate_fix_suggestion("latency", "PASS" if passed else "FAIL", err, endpoint, method),
+        "business_impact": generate_business_impact(
+            "latency",
+            st_val,
+            endpoint,
+            method,
+            error_details=err,
+            expected_result=expected_str,
+            actual_result=actual_str,
+            status_code=last_code,
+            feature_name=feature_name,
+            is_mandatory=is_mandatory_check,
+            custom_impact=business_impact,
+        ),
+        "fix_suggestion": generate_fix_suggestion("latency", st_val, err, endpoint, method),
     }
     return stats, result

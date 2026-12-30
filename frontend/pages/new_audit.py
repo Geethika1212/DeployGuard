@@ -81,6 +81,7 @@ def _render_inline_audit_result(client: APIClient, audit: dict[str, Any], key_pr
             [
                 {
                     "Classification": r.get("check_classification", "MANDATORY"),
+                    "Failure Type": r.get("failure_type", "none"),
                     "Status": r["status"],
                     "Severity": r["severity"].upper(),
                     "Method": r["method"],
@@ -106,6 +107,8 @@ def _render_inline_audit_result(client: APIClient, audit: dict[str, Any], key_pr
                 f"**{d['case_name']}** — {d.get('error_details') or d['actual_result']}",
                 unsafe_allow_html=True,
             )
+            if d.get("business_impact"):
+                st.caption(f"Business impact: {d['business_impact']}")
             if d.get("fix_suggestion"):
                 st.caption(f"Suggested fix: {d['fix_suggestion']}")
 
@@ -343,6 +346,24 @@ def render(client: APIClient) -> None:
         cf_min_score = 100.0
         o4.text_input("Min Mandatory Health Gate", value="100.0% (Strict Policy)", disabled=True, key="na_cf_min_score_ro")
 
+        cf_env = (sel_proj_obj.get("environment") if sel_proj_obj else "Staging") or "Staging"
+        cf_is_prod = str(cf_env).strip().lower() in ("production", "prod", "live") or str(cf_env).strip().lower().startswith("prod")
+        cf_allow_destr = False
+        if cf_method in ("POST", "PUT", "PATCH", "DELETE"):
+            if cf_method == "DELETE":
+                if cf_is_prod:
+                    st.error(
+                        f"Safety Guard: DELETE is a destructive operation and is automatically BLOCKED against production environment '{cf_env}'."
+                    )
+                else:
+                    cf_allow_destr = st.checkbox(
+                        f"I explicitly authorize running destructive DELETE request against {cf_env}",
+                        value=False,
+                        key="na_cf_allow_destr",
+                    )
+            else:
+                st.warning(f"State-changing HTTP method selected: `{cf_method}`. Verify target environment (`{cf_env}`) before executing.")
+
         if st.button("RUN AUDIT", type="primary", width="stretch", key="na_cf_run_btn"):
             if not cf_url.strip():
                 st.error("Please enter an API URL.")
@@ -404,6 +425,8 @@ def render(client: APIClient) -> None:
                                 "timeout_seconds": float(cf_timeout),
                                 "latency_enforcement": cf_lat_enf,
                                 "min_health_score": float(cf_min_score),
+                                "environment": cf_env,
+                                "allow_destructive": bool(cf_allow_destr),
                                 "save_history": True,
                             }
                         )
@@ -504,6 +527,46 @@ def render(client: APIClient) -> None:
 
         cb_auth = _auth_inputs("na_cb")
 
+        # Optional operation-level Request Fixtures (JSON keyed by "METHOD /path")
+        with st.expander("Request Fixtures (optional JSON — validated before sending)", expanded=False):
+            st.caption(
+                "Supply valid path_params, query_params, headers, and/or JSON body keyed by `'METHOD /path'`. "
+                "DeployGuard validates fixtures against the OpenAPI schema before sending and refuses to invent missing required business data."
+            )
+            fx_btn1, fx_btn2 = st.columns([1.4, 2.6])
+            if fx_btn1.button("Load Sample Food API Fixtures", key="na_cb_load_fx", width="stretch"):
+                st.session_state["na_cb_fixtures"] = json.dumps(
+                    {
+                        "POST /order": {"body": {"item_id": 101, "quantity": 5}},
+                        "DELETE /order/{order_id}": {"path_params": {"order_id": 5001}},
+                    },
+                    indent=2,
+                )
+                st.rerun()
+            if "na_cb_fixtures" not in st.session_state:
+                st.session_state["na_cb_fixtures"] = "{}"
+            cb_fixtures_raw = st.text_area(
+                "Request Fixtures JSON",
+                height=140,
+                help='Example: {"POST /order": {"headers": {"X-Trace": "qa"}, "body": {"item_id": 101, "quantity": 5}}}',
+                key="na_cb_fixtures",
+            )
+
+        cb_env = (sel_proj_obj.get("environment") if sel_proj_obj else "Staging") or "Staging"
+        cb_is_prod = str(cb_env).strip().lower() in ("production", "prod", "live") or str(cb_env).strip().lower().startswith("prod")
+        cb_allow_destr = False
+        if cb_is_prod:
+            st.error(
+                f"Production Safety Guard active for '{cb_env}': destructive DELETE operations will be BLOCKED automatically."
+            )
+        else:
+            cb_allow_destr = st.checkbox(
+                f"Authorize destructive operations (DELETE) against non-production environment ({cb_env})",
+                value=False,
+                key="na_cb_allow_destr",
+                help="Required before running DELETE operations against Staging/Development APIs.",
+            )
+
         s1, s2, s3, s4, s5, s6 = st.columns(6)
         cb_edge = s1.checkbox("Boundary & negative", value=True, key="na_cb_edge")
         cb_auth_enf = s2.checkbox("Check auth (protected)", value=True, key="na_cb_auth_enf")
@@ -520,21 +583,38 @@ def render(client: APIClient) -> None:
         cb_min_score = 100.0
         st.text_input("Min Mandatory Health Score Gate", value="100.0% (Strict Policy — cannot be lowered)", disabled=True, key="na_cb_min_score_ro")
 
+        def _parse_cb_fixtures() -> dict[str, dict[str, Any]]:
+            parsed_fx = json.loads(cb_fixtures_raw or "{}")
+            if not isinstance(parsed_fx, dict):
+                raise ValueError("Request fixtures must be a JSON object keyed by 'METHOD /path'.")
+            return parsed_fx
+
         if prev_col.button("Preview Generated Test Cases", width="stretch", key="na_cb_prev_btn"):
             try:
+                parsed_fx = _parse_cb_fixtures()
                 prev = client.preview_cases(
                     {
                         "contract_id": contract_id,
                         "contract_content": None if contract_id is not None else active_content_for_exec,
                         "run_edge_cases": cb_edge,
+                        "request_fixtures": parsed_fx,
                     }
                 )
                 st.session_state["na_cb_preview"] = prev
+            except (ValueError, json.JSONDecodeError) as exc:
+                st.error(f"Invalid Request Fixtures JSON: {exc}")
             except BackendError as exc:
                 st.error(f"Cannot preview cases: {exc}")
 
         if "na_cb_preview" in st.session_state:
             prev = st.session_state["na_cb_preview"]
+            fv = prev.get("fixture_validation") or {}
+            if fv and not fv.get("valid", True):
+                st.error("Fixture Validation Errors: " + " | ".join(fv.get("errors") or []))
+            elif fv.get("matched_operations"):
+                st.success(f"Validated fixtures for: {', '.join(fv['matched_operations'])}")
+            if fv.get("unmatched_keys"):
+                st.warning(f"Fixture key(s) did not match any OpenAPI operation: {', '.join(fv['unmatched_keys'])}")
             with st.expander(f"Generated Test Cases Preview ({prev['total_cases']} cases)", expanded=True):
                 p_df = pd.DataFrame(
                     [
@@ -543,6 +623,8 @@ def render(client: APIClient) -> None:
                             "Category": c["category"],
                             "Method": c["method"],
                             "Path": c["path"],
+                            "Fixture": "Yes" if c.get("fixture_used") else "No",
+                            "Safety": "DESTRUCTIVE" if c.get("is_destructive") else ("STATE-CHANGING" if c.get("is_state_changing") else "READ-ONLY"),
                             "Name": c["name"],
                             "Expected HTTP": str(c["expected_status_codes"]),
                             "Classification": "MANDATORY" if c["is_mandatory"] else "OPTIONAL",
@@ -559,6 +641,7 @@ def render(client: APIClient) -> None:
                 st.error("Please select a stored contract or upload OpenAPI V1 (JSON or YAML).")
             else:
                 try:
+                    parsed_fx = _parse_cb_fixtures()
                     with st.spinner("Executing Contract-Based API audit..."):
                         audit = client.run_contract_based_audit(
                             {
@@ -576,12 +659,17 @@ def render(client: APIClient) -> None:
                                 "latency_enforcement": cb_lat_enf,
                                 "timeout_seconds": float(cb_timeout),
                                 "min_health_score": float(cb_min_score),
+                                "request_fixtures": parsed_fx,
+                                "environment": cb_env,
+                                "allow_destructive": bool(cb_allow_destr),
                                 "save_history": True,
                             }
                         )
                     st.session_state["selected_audit_id"] = audit["id"]
                     st.session_state["last_new_audit_result"] = audit
                     st.success(f"Audit #{audit['id']} completed and saved to SQLite history.")
+                except (ValueError, json.JSONDecodeError) as exc:
+                    st.error(f"Invalid Request Fixtures JSON: {exc}")
                 except BackendError as exc:
                     st.error(f"Contract-Based audit failed: {exc}")
 

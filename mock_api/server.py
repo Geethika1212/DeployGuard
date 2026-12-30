@@ -84,17 +84,17 @@ DEFAULT_BUSINESS_MAPPINGS: dict[str, dict[str, str]] = {
     "/menu": {
         "feature": "Food browsing",
         "criticality": "high",
-        "impact_description": "Customers cannot browse available dishes or prices.",
+        "impact_description": "Menu listing and dish details.",
     },
     "/order": {
         "feature": "Order creation and checkout",
         "criticality": "critical",
-        "impact_description": "Checkout revenue and order fulfillment are blocked.",
+        "impact_description": "Order submission, validation, and cancellation workflows.",
     },
     "/user": {
         "feature": "Customer profile",
         "criticality": "high",
-        "impact_description": "Authenticated customers cannot access profile data.",
+        "impact_description": "Protected customer profile information.",
     },
 }
 
@@ -142,15 +142,16 @@ def create_defect_lab_app(active_defects: set[str] | list[str] | None = None) ->
 
         # Check quantity bounds (1..10) unless defect 4 is enabled
         qty = body.get("quantity", 1)
-        if "invalid_boundary_accepted" not in defects:
-            if not isinstance(qty, int) or isinstance(qty, bool) or qty < 1 or qty > 10:
-                return JSONResponse(
-                    status_code=422,
-                    content={"error": "quantity must be an integer between 1 and 10"},
-                )
-        else:
-            if not isinstance(qty, int) or isinstance(qty, bool):
-                qty = 1
+        if not isinstance(qty, int) or isinstance(qty, bool):
+            return JSONResponse(
+                status_code=422,
+                content={"error": "quantity must be an integer between 1 and 10"},
+            )
+        if "invalid_boundary_accepted" not in defects and (qty < 1 or qty > 10):
+            return JSONResponse(
+                status_code=422,
+                content={"error": "quantity must be an integer between 1 and 10"},
+            )
 
         item_id = body.get("item_id", 101)
         if not isinstance(item_id, int) or isinstance(item_id, bool) or item_id < 1:
@@ -286,6 +287,8 @@ def run_defect_lab_simulation(
             min_health_score=min_health_score,
             business_mappings=DEFAULT_BUSINESS_MAPPINGS,
             mode_label="defect_lab",
+            environment="Defect-Lab",
+            allow_destructive=True,
             client=client,
             in_process_transport=True,
         )

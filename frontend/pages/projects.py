@@ -61,7 +61,7 @@ def render(client: APIClient) -> None:
         with st.form("create_project_form", clear_on_submit=True):
             c1, c2 = st.columns([2, 1])
             name = c1.text_input("Project Name *", placeholder="e.g., Payments Staging API")
-            env = c2.selectbox("Environment", ["Development", "Staging", "Production-ReadOnly", "Custom"])
+            env = c2.selectbox("Environment", ["Development", "Staging", "Production", "Production-ReadOnly", "Custom"])
             description = st.text_area("Description", placeholder="Purpose and ownership of this API workspace.")
             base_url = st.text_input("Base API URL", placeholder="https://staging-api.example.com")
             st.markdown("**Default Project Authentication** (secrets are encrypted at rest and never exposed in reports)")
@@ -164,7 +164,7 @@ def render(client: APIClient) -> None:
             with st.form(f"edit_proj_{sel_id}"):
                 c1, c2 = st.columns([2, 1])
                 e_name = c1.text_input("Project Name", value=proj["name"])
-                envs = ["Development", "Staging", "Production-ReadOnly", "Custom"]
+                envs = ["Development", "Staging", "Production", "Production-ReadOnly", "Custom"]
                 e_env = c2.selectbox(
                     "Environment",
                     envs,

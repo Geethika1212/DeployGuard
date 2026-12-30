@@ -116,7 +116,7 @@ python cli.py --config config/sample_audit_config.json --output reports/audit.js
 python cli.py --project-id 1 --output reports/project_1.json
 ```
 
-Exit codes: `0` = PASS (or WARN without `--fail-on-warn`), `1` = BLOCK (or WARN with `--fail-on-warn`), `2` = ERROR.
+Exit codes: `0` = PASS, `1` = BLOCK or WARN (strict 100% policy — WARN does not approve deployment), `2` = ERROR / configuration / policy violation.
 
 ---
 

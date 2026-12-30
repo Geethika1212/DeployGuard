@@ -191,8 +191,8 @@ def evaluate_release_gate(
             f"RULE_SECURITY_BLOCK: {blocked} test(s) were BLOCKED by URL/SSRF security policy."
         )
 
-    # Rule 2: Critical failure ALWAYS blocks regardless of health score
-    if block_on_critical and critical_defects > 0:
+    # Rule 2: Critical failure ALWAYS blocks regardless of health score or caller flag
+    if critical_defects > 0:
         decision = "BLOCK"
         score_note = f"{health_score:.1f}%" if health_score is not None else "Not Available"
         reasons.append(

@@ -4,7 +4,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from jsonschema import Draft7Validator
+from jsonschema import Draft7Validator, Draft202012Validator
 
 from app.config import settings
 from app.utils.parsers import ParseError, parse_json_or_yaml
@@ -37,14 +37,28 @@ class ContractValidationError(ValueError):
         self.errors = errors or [message]
 
 
-def resolve_ref(doc: dict[str, Any], node: Any, _depth: int = 0) -> Any:
-    """Safely resolve local JSON Pointer $ref entries inside an OpenAPI document."""
-    if _depth > 12:
+def build_json_schema_validator(schema: dict[str, Any], *, openapi_version: str = "3.0.3"):
+    """Select JSON Schema validator matching the OpenAPI version (Draft 2020-12 for 3.1, Draft-07 otherwise)."""
+    if str(openapi_version or "").startswith("3.1"):
+        return Draft202012Validator(schema)
+    return Draft7Validator(schema)
+
+
+def resolve_ref(
+    doc: dict[str, Any],
+    node: Any,
+    _depth: int = 0,
+    _seen: frozenset[str] = frozenset(),
+) -> Any:
+    """Safely resolve local JSON Pointer $ref entries inside an OpenAPI document (cycle-safe)."""
+    if _depth > 16:
         return node
     if isinstance(node, dict):
         if "$ref" in node and isinstance(node["$ref"], str):
             ref = node["$ref"]
             if ref.startswith("#/"):
+                if ref in _seen:
+                    return {k: v for k, v in node.items() if k != "$ref"}
                 parts = ref[2:].split("/")
                 current: Any = doc
                 for part in parts:
@@ -53,17 +67,18 @@ def resolve_ref(doc: dict[str, Any], node: Any, _depth: int = 0) -> Any:
                         current = current[unescaped]
                     else:
                         return node
-                resolved = resolve_ref(doc, copy.deepcopy(current), _depth + 1)
+                next_seen = _seen | {ref}
+                resolved = resolve_ref(doc, copy.deepcopy(current), _depth + 1, next_seen)
                 if isinstance(resolved, dict):
                     merged = dict(resolved)
                     for k, v in node.items():
                         if k != "$ref":
-                            merged[k] = resolve_ref(doc, v, _depth + 1)
+                            merged[k] = resolve_ref(doc, v, _depth + 1, next_seen)
                     return merged
                 return resolved
-        return {k: resolve_ref(doc, v, _depth + 1) for k, v in node.items()}
+        return {k: resolve_ref(doc, v, _depth + 1, _seen) for k, v in node.items()}
     if isinstance(node, list):
-        return [resolve_ref(doc, item, _depth + 1) for item in node]
+        return [resolve_ref(doc, item, _depth + 1, _seen) for item in node]
     return node
 
 
@@ -258,6 +273,7 @@ def extract_operations(doc: dict[str, Any]) -> list[dict[str, Any]]:
                 {
                     "path": path,
                     "method": ml.upper(),
+                    "openapi_version": str(doc.get("openapi") or doc.get("swagger") or "3.0.3"),
                     "operation_id": op_raw.get("operationId", f"{ml}_{path}"),
                     "summary": str(op_raw.get("summary", "")),
                     "description": str(op_raw.get("description", "")),
@@ -278,6 +294,7 @@ def validate_response_against_schema(
     schema: dict[str, Any],
     *,
     strict_additional_properties: bool = True,
+    openapi_version: str = "3.0.3",
 ) -> list[dict[str, str]]:
     """Validate a parsed JSON response body against an OpenAPI schema.
 
@@ -290,23 +307,32 @@ def validate_response_against_schema(
 
     def _apply_strict(node: Any) -> Any:
         if isinstance(node, dict):
+            has_composition = any(k in node for k in ("allOf", "oneOf", "anyOf"))
             if (
                 strict_additional_properties
-                and node.get("type") == "object"
+                and not has_composition
+                and (node.get("type") == "object" or "properties" in node)
                 and "properties" in node
                 and "additionalProperties" not in node
             ):
                 node["additionalProperties"] = False
             if isinstance(node.get("properties"), dict):
                 node["properties"] = {k: _apply_strict(v) for k, v in node["properties"].items()}
+            if isinstance(node.get("patternProperties"), dict):
+                node["patternProperties"] = {
+                    k: _apply_strict(v) for k, v in node["patternProperties"].items()
+                }
             if isinstance(node.get("items"), dict):
                 node["items"] = _apply_strict(node["items"])
+            for comp_key in ("oneOf", "anyOf"):
+                if isinstance(node.get(comp_key), list):
+                    node[comp_key] = [_apply_strict(item) for item in node[comp_key]]
         return node
 
     if strict_additional_properties:
         normalized = _apply_strict(normalized)
 
-    validator = Draft7Validator(normalized)
+    validator = build_json_schema_validator(normalized, openapi_version=openapi_version)
     issues: list[dict[str, str]] = []
     for err in sorted(validator.iter_errors(body), key=lambda e: list(map(str, e.absolute_path))):
         path = ".".join(str(p) for p in err.absolute_path) or "$"

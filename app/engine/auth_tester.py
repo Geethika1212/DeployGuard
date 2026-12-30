@@ -6,7 +6,7 @@ from typing import Any
 
 import httpx
 
-from app.engine.fix_hints import generate_fix_suggestion
+from app.engine.fix_hints import generate_business_impact, generate_fix_suggestion
 from app.engine.url_security import ResponseTooLargeError, URLSecurityError, safe_request
 from app.utils.redaction import collect_secrets_from_auth, redact_headers, redact_text, redact_url
 
@@ -66,9 +66,12 @@ def run_auth_checks(
     base_headers: dict[str, str] | None = None,
     base_params: dict[str, Any] | None = None,
     json_body: Any = None,
+    data: Any = None,
     auth_config: dict[str, Any] | None = None,
     timeout_seconds: float | None = None,
+    allow_http: bool = True,
     business_impact: str = "",
+    feature_name: str = "",
     client: httpx.Client | None = None,
     in_process_transport: bool = False,
 ) -> list[dict[str, Any]]:
@@ -101,7 +104,7 @@ def run_auth_checks(
                     "Endpoint is marked protected, but no authentication credentials were supplied. "
                     "Auth enforcement checks were marked NOT CONFIGURED rather than failing the audit."
                 ),
-                "business_impact": business_impact,
+                "business_impact": "",
                 "fix_suggestion": (
                     "Provide valid Bearer, Basic, or API Key credentials to execute valid/missing/invalid "
                     "auth enforcement checks for this protected endpoint."
@@ -151,7 +154,9 @@ def run_auth_checks(
                 headers=headers,
                 params=params,
                 json_body=json_body,
+                data=data,
                 timeout_seconds=timeout_seconds,
+                allow_http=allow_http,
                 client=client,
                 in_process_transport=in_process_transport,
             )
@@ -173,7 +178,7 @@ def run_auth_checks(
                             "status_code": None,
                             "latency_ms": None,
                             "error_details": "Endpoint marked protected, but no valid credentials were provided to test authorized access.",
-                            "business_impact": business_impact,
+                            "business_impact": "",
                             "fix_suggestion": "",
                         }
                     )
@@ -196,6 +201,7 @@ def run_auth_checks(
                     )
                 )
 
+            actual_str = f"HTTP {code} ({resp.latency_ms:.1f} ms)"
             results.append(
                 {
                     "case_name": f"{method.upper()} {endpoint} — {label}",
@@ -204,19 +210,42 @@ def run_auth_checks(
                     "method": method.upper(),
                     "request_summary": req_summary,
                     "expected_result": expected,
-                    "actual_result": f"HTTP {code} ({resp.latency_ms:.1f} ms)",
+                    "actual_result": actual_str,
                     "status": status,
                     "severity": severity,
                     "is_mandatory": True,
                     "status_code": code,
                     "latency_ms": resp.latency_ms,
                     "error_details": redact_text(err, secrets),
-                    "business_impact": business_impact,
-                    "fix_suggestion": generate_fix_suggestion("auth", status, err, endpoint, method),
+                    "business_impact": generate_business_impact(
+                        "auth",
+                        status,
+                        endpoint,
+                        method,
+                        error_details=err,
+                        expected_result=expected,
+                        actual_result=actual_str,
+                        status_code=code,
+                        feature_name=feature_name,
+                        auth_scenario=scenario_key,
+                        is_mandatory=True,
+                        custom_impact=business_impact,
+                    ),
+                    "fix_suggestion": generate_fix_suggestion(
+                        "auth",
+                        status,
+                        err,
+                        endpoint,
+                        method,
+                        expected_result=expected,
+                        actual_result=actual_str,
+                        status_code=code,
+                    ),
                 }
             )
         except URLSecurityError as exc:
             msg = redact_text(exc.reason, secrets)
+            actual_str = f"BLOCKED ({exc.code})"
             results.append(
                 {
                     "case_name": f"{method.upper()} {endpoint} — {label}",
@@ -225,19 +254,31 @@ def run_auth_checks(
                     "method": method.upper(),
                     "request_summary": req_summary,
                     "expected_result": expected,
-                    "actual_result": f"BLOCKED ({exc.code})",
+                    "actual_result": actual_str,
                     "status": "BLOCKED",
                     "severity": "critical",
                     "is_mandatory": True,
                     "status_code": None,
                     "latency_ms": None,
                     "error_details": msg,
-                    "business_impact": business_impact,
+                    "business_impact": generate_business_impact(
+                        "auth",
+                        "BLOCKED",
+                        endpoint,
+                        method,
+                        error_details=msg,
+                        expected_result=expected,
+                        actual_result=actual_str,
+                        feature_name=feature_name,
+                        auth_scenario=scenario_key,
+                        custom_impact=business_impact,
+                    ),
                     "fix_suggestion": generate_fix_suggestion("auth", "BLOCKED", msg, endpoint, method),
                 }
             )
         except (httpx.HTTPError, ResponseTooLargeError) as exc:
             msg = redact_text(str(exc), secrets)
+            actual_str = f"ERROR ({type(exc).__name__})"
             results.append(
                 {
                     "case_name": f"{method.upper()} {endpoint} — {label}",
@@ -246,14 +287,25 @@ def run_auth_checks(
                     "method": method.upper(),
                     "request_summary": req_summary,
                     "expected_result": expected,
-                    "actual_result": f"ERROR ({type(exc).__name__})",
+                    "actual_result": actual_str,
                     "status": "ERROR",
                     "severity": "high",
                     "is_mandatory": True,
                     "status_code": None,
                     "latency_ms": None,
                     "error_details": msg,
-                    "business_impact": business_impact,
+                    "business_impact": generate_business_impact(
+                        "auth",
+                        "ERROR",
+                        endpoint,
+                        method,
+                        error_details=msg,
+                        expected_result=expected,
+                        actual_result=actual_str,
+                        feature_name=feature_name,
+                        auth_scenario=scenario_key,
+                        custom_impact=business_impact,
+                    ),
                     "fix_suggestion": generate_fix_suggestion("auth", "ERROR", msg, endpoint, method),
                 }
             )

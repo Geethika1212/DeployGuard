@@ -8,10 +8,11 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
+import httpcore
 import httpx
 
 from app.config import settings
-from app.utils.redaction import redact_url
+from app.utils.redaction import SENSITIVE_HEADER_NAMES, redact_url
 
 BLOCKED_HOSTNAMES = {
     "localhost",
@@ -71,6 +72,106 @@ class SafeHTTPResponse:
     final_url: str
     redirect_chain: list[str] = field(default_factory=list)
     content_type: str = ""
+
+
+def _effective_port(scheme: str, port: int | None) -> int | None:
+    if port is not None:
+        return port
+    if scheme == "https":
+        return 443
+    if scheme == "http":
+        return 80
+    return None
+
+
+def _is_loopback_host(hostname: str) -> bool:
+    """Return True strictly for explicit loopback hostnames or loopback IP literals."""
+    h = (hostname or "").strip().lower().rstrip(".")
+    if h in ("localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"):
+        return True
+    try:
+        ip_obj = ipaddress.ip_address(h)
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
+        return bool(ip_obj.is_loopback)
+    except ValueError:
+        return False
+
+
+def get_trusted_local_staging_origins() -> tuple[list[tuple[str, str, int, str]], list[str]]:
+    """Parse administrator-configured exact loopback staging origins from settings.
+
+    Returns (valid_origins, rejected_entries).
+    Each valid origin tuple is (scheme, hostname, effective_port, normalized_origin).
+    Only honored when settings.ALLOW_TRUSTED_LOCAL_STAGING is True.
+    Never permits private RFC1918 networks, link-local, or cloud metadata endpoints.
+    """
+    if not getattr(settings, "ALLOW_TRUSTED_LOCAL_STAGING", False):
+        return [], []
+
+    raw_origins = getattr(settings, "TRUSTED_LOCAL_STAGING_ORIGINS", ()) or ()
+    valid: list[tuple[str, str, int, str]] = []
+    rejected: list[str] = []
+    seen: set[tuple[str, str, int]] = set()
+
+    for raw in raw_origins:
+        entry = str(raw or "").strip().rstrip("/")
+        if not entry:
+            continue
+        parsed = urlparse(entry)
+        scheme = (parsed.scheme or "").lower()
+        hostname = (parsed.hostname or "").strip().lower().rstrip(".")
+        port = _effective_port(scheme, parsed.port)
+        if (
+            scheme not in ("http", "https")
+            or not hostname
+            or port is None
+            or parsed.username
+            or parsed.password
+            or parsed.path not in ("", "/")
+            or parsed.params
+            or parsed.query
+            or parsed.fragment
+            or not _is_loopback_host(hostname)
+        ):
+            rejected.append(entry)
+            continue
+        key = (scheme, hostname, port)
+        if key not in seen:
+            seen.add(key)
+            display_host = f"[{hostname}]" if ":" in hostname else hostname
+            valid.append((scheme, hostname, port, f"{scheme}://{display_host}:{port}"))
+    return valid, rejected
+
+
+def is_trusted_local_staging_url(url: str) -> tuple[bool, str]:
+    """Return (matched, normalized_origin) if URL matches an admin-authorized local staging origin."""
+    valid_origins, _ = get_trusted_local_staging_origins()
+    if not valid_origins:
+        return False, ""
+    parsed = urlparse((url or "").strip())
+    if parsed.username or parsed.password:
+        return False, ""
+    scheme = (parsed.scheme or "").lower()
+    hostname = (parsed.hostname or "").strip().lower().rstrip(".")
+    port = _effective_port(scheme, parsed.port)
+    if port is None:
+        return False, ""
+    for v_scheme, v_host, v_port, v_label in valid_origins:
+        if scheme == v_scheme and hostname == v_host and port == v_port:
+            return True, v_label
+    return False, ""
+
+
+def describe_trusted_local_staging() -> dict[str, Any]:
+    """Return a read-only summary of the server-configured trusted local staging policy."""
+    valid_origins, rejected = get_trusted_local_staging_origins()
+    return {
+        "enabled": bool(getattr(settings, "ALLOW_TRUSTED_LOCAL_STAGING", False)),
+        "origins": [entry[3] for entry in valid_origins],
+        "rejected_entries": rejected,
+        "editable_via_ui": False,
+    }
 
 
 def _check_ip_safety(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> tuple[bool, str, str]:
@@ -219,6 +320,60 @@ def validate_url(
             reason="URL is missing a valid hostname.",
         )
 
+    # Administrator-authorized exact loopback staging origin check (never user-controlled)
+    trusted_ok, trusted_origin = is_trusted_local_staging_url(raw)
+    if trusted_ok:
+        resolved_ips = []
+        try:
+            lit = ipaddress.ip_address(hostname)
+            if isinstance(lit, ipaddress.IPv6Address) and lit.ipv4_mapped is not None:
+                lit = lit.ipv4_mapped
+            if not lit.is_loopback:
+                return URLValidationResult(
+                    allowed=False,
+                    normalized_url=raw,
+                    hostname=hostname,
+                    resolved_ips=[str(lit)],
+                    code="LOOPBACK_BLOCKED",
+                    reason=f"Trusted local staging origin '{trusted_origin}' did not resolve to a loopback IP.",
+                )
+            resolved_ips = [str(lit)]
+        except ValueError:
+            if resolve_dns:
+                try:
+                    resolved_ips = _resolve_hostname_ips(hostname, parsed.port)
+                except URLSecurityError as exc:
+                    return URLValidationResult(
+                        allowed=False,
+                        normalized_url=raw,
+                        hostname=hostname,
+                        code=exc.code,
+                        reason=exc.reason,
+                    )
+                for ip_str in resolved_ips:
+                    ip_obj = ipaddress.ip_address(ip_str)
+                    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+                        ip_obj = ip_obj.ipv4_mapped
+                    if not ip_obj.is_loopback:
+                        return URLValidationResult(
+                            allowed=False,
+                            normalized_url=raw,
+                            hostname=hostname,
+                            resolved_ips=resolved_ips,
+                            code="LOOPBACK_BLOCKED",
+                            reason=f"Trusted local staging host '{hostname}' resolved to non-loopback IP {ip_obj} and was blocked.",
+                        )
+            else:
+                resolved_ips = ["127.0.0.1"]
+        return URLValidationResult(
+            allowed=True,
+            normalized_url=raw,
+            hostname=hostname,
+            resolved_ips=resolved_ips,
+            code="TRUSTED_LOCAL_STAGING",
+            reason=f"Allowed by administrator-configured trusted local staging origin ({trusted_origin}).",
+        )
+
     if hostname in BLOCKED_HOSTNAMES or hostname.endswith(".localhost") or hostname.endswith(".local"):
         return URLValidationResult(
             allowed=False,
@@ -299,6 +454,103 @@ def ensure_url_safe(url: str, *, allow_http: bool = True, resolve_dns: bool = Tr
     return result
 
 
+def _origin(url: str) -> tuple[str, str, int | None]:
+    p = urlparse(url)
+    scheme = (p.scheme or "").lower()
+    host = (p.hostname or "").lower()
+    port = p.port or (443 if scheme == "https" else 80 if scheme == "http" else None)
+    return scheme, host, port
+
+
+def _strip_sensitive_headers(headers: dict[str, str]) -> dict[str, str]:
+    return {
+        k: v
+        for k, v in headers.items()
+        if k.lower() not in SENSITIVE_HEADER_NAMES
+        and not any(frag in k.lower() for frag in ("token", "secret", "password", "api-key", "apikey"))
+    }
+
+
+class _SafePinnedNetworkBackend(httpcore.SyncBackend):
+    """Custom httpcore backend that pins connections to pre-validated IPs to mitigate DNS rebinding."""
+
+    def __init__(
+        self,
+        pinned_ips: dict[str, str] | None = None,
+        trusted_loopback_ports: set[tuple[str, int]] | None = None,
+    ) -> None:
+        super().__init__()
+        self.pinned_ips: dict[str, str] = dict(pinned_ips or {})
+        self.trusted_loopback_ports: set[tuple[str, int]] = set(trusted_loopback_ports or set())
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options=None,
+    ) -> httpcore.NetworkStream:
+        hl = (host or "").strip().lower().rstrip(".")
+        target_ip = self.pinned_ips.get(hl)
+
+        if target_ip is None:
+            # Resolve once and validate every IP before connecting (no blind DNS re-resolution)
+            ips = _resolve_hostname_ips(hl, port)
+            allow_loopback = (hl, int(port)) in self.trusted_loopback_ports
+            for ip_str in ips:
+                ip_obj = ipaddress.ip_address(ip_str)
+                if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+                    ip_obj = ip_obj.ipv4_mapped
+                if allow_loopback:
+                    if not ip_obj.is_loopback:
+                        raise URLSecurityError(
+                            f"Trusted local staging host '{hl}' resolved to non-loopback IP {ip_obj}.",
+                            code="LOOPBACK_BLOCKED",
+                            url=hl,
+                        )
+                else:
+                    safe, code, reason = _check_ip_safety(ip_obj)
+                    if not safe:
+                        raise URLSecurityError(
+                            f"Host '{hl}' resolved to blocked IP. {reason}",
+                            code=code,
+                            url=hl,
+                        )
+            target_ip = ips[0]
+            self.pinned_ips[hl] = target_ip
+
+        return super().connect_tcp(
+            target_ip,
+            port,
+            timeout=timeout,
+            local_address=local_address,
+            socket_options=socket_options,
+        )
+
+
+def _create_pinned_client(
+    timeout: float,
+    initial_validation: URLValidationResult,
+) -> tuple[httpx.Client, _SafePinnedNetworkBackend]:
+    valid_origins, _ = get_trusted_local_staging_origins()
+    trusted_ports = {(h, p) for _s, h, p, _lbl in valid_origins}
+    pinned: dict[str, str] = {}
+    if initial_validation.hostname and initial_validation.resolved_ips:
+        pinned[initial_validation.hostname.lower()] = initial_validation.resolved_ips[0]
+
+    backend = _SafePinnedNetworkBackend(
+        pinned_ips=pinned,
+        trusted_loopback_ports=trusted_ports,
+    )
+    transport = httpx.HTTPTransport(retries=0)
+    transport._pool = httpcore.ConnectionPool(  # type: ignore[attr-defined]
+        network_backend=backend,
+        retries=0,
+    )
+    return httpx.Client(transport=transport, follow_redirects=False, timeout=timeout), backend
+
+
 def safe_request(
     method: str,
     url: str,
@@ -314,10 +566,10 @@ def safe_request(
     client: httpx.Client | None = None,
     in_process_transport: bool = False,
 ) -> SafeHTTPResponse:
-    """Execute an HTTP request safely with SSRF checks, redirect validation, timeout, and body size cap.
+    """Execute an HTTP request safely with SSRF checks, IP pinning, redirect validation, timeout, and body size cap.
 
     `in_process_transport=True` is strictly reserved for the internal Defect Simulation Lab
-    and automated tests using `httpx.ASGITransport` so no loopback URL is ever whitelisted.
+    and automated tests using `httpx.ASGITransport` / `TestClient`.
     """
     timeout = min(
         float(timeout_seconds or settings.DEFAULT_TIMEOUT_SECONDS),
@@ -328,24 +580,38 @@ def safe_request(
 
     current_url = url
     current_method = method.upper()
+    current_headers = dict(headers or {})
     current_json = json_body
     current_data = data
     current_params = params
     redirect_chain: list[str] = []
 
+    initial_validation: URLValidationResult | None = None
     if not in_process_transport:
-        ensure_url_safe(current_url, allow_http=allow_http, resolve_dns=True)
+        initial_validation = ensure_url_safe(current_url, allow_http=allow_http, resolve_dns=True)
 
     owns_client = client is None
-    http_client = client or httpx.Client(follow_redirects=False, timeout=timeout)
+    pinned_backend: _SafePinnedNetworkBackend | None = None
+    if client is not None:
+        http_client = client
+    elif initial_validation is not None and not in_process_transport:
+        http_client, pinned_backend = _create_pinned_client(timeout, initial_validation)
+    else:
+        http_client = httpx.Client(follow_redirects=False, timeout=timeout)
 
     start_total = time.perf_counter()
+    deadline = start_total + timeout
     try:
         for _hop in range(allowed_redirects + 1):
+            remaining_timeout = deadline - time.perf_counter()
+            if remaining_timeout <= 0:
+                raise httpx.TimeoutException(
+                    f"Total request timeout ({timeout:.1f}s) exceeded across redirects."
+                )
             req_kwargs: dict[str, Any] = {
-                "headers": headers or {},
+                "headers": current_headers,
                 "params": current_params,
-                "timeout": timeout,
+                "timeout": remaining_timeout,
             }
             if current_json is not None:
                 req_kwargs["json"] = current_json
@@ -365,7 +631,11 @@ def safe_request(
                         )
                     next_url = urljoin(current_url, location)
                     if not in_process_transport:
-                        ensure_url_safe(next_url, allow_http=allow_http, resolve_dns=True)
+                        next_validation = ensure_url_safe(next_url, allow_http=allow_http, resolve_dns=True)
+                        if pinned_backend is not None and next_validation.hostname and next_validation.resolved_ips:
+                            pinned_backend.pinned_ips[next_validation.hostname.lower()] = next_validation.resolved_ips[0]
+                    if _origin(next_url) != _origin(current_url):
+                        current_headers = _strip_sensitive_headers(current_headers)
                     redirect_chain.append(redact_url(current_url))
                     current_url = next_url
                     current_params = None  # already encoded in redirect URL

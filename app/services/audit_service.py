@@ -70,6 +70,8 @@ def save_audit_run(
     for r in execution.get("results", []):
         req_sum = redact_data(r.get("request_summary") or {})
         req_sum["check_classification"] = r.get("check_classification") or classify_check(r)
+        if r.get("failure_type"):
+            req_sum["failure_type"] = r["failure_type"]
         db.add(
             AuditTestResult(
                 audit_id=audit.id,
@@ -165,6 +167,9 @@ def serialize_audit_detail(db: Session, audit: AuditRun) -> dict[str, Any]:
             "check_classification": (
                 (row.request_summary_json or {}).get("check_classification")
                 or classify_check({"status": row.status, "is_mandatory": row.is_mandatory})
+            ),
+            "failure_type": (row.request_summary_json or {}).get("failure_type") or (
+                "none" if row.status in ("PASS", "NOT CONFIGURED") else "api_failure"
             ),
             "status_code": row.status_code,
             "latency_ms": row.latency_ms,
@@ -276,8 +281,19 @@ def compare_audit_runs(db: Session, run_a_id: int, run_b_id: int) -> dict[str, A
     detail_a = serialize_audit_detail(db, audit_a)
     detail_b = serialize_audit_detail(db, audit_b)
 
-    map_a = {r["case_name"]: r for r in detail_a["results"]}
-    map_b = {r["case_name"]: r for r in detail_b["results"]}
+    def _index_results(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        seen: dict[str, int] = {}
+        indexed: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            base = f"{r['case_name']} [{r.get('method', '')} {r.get('endpoint', '')}]"
+            count = seen.get(base, 0) + 1
+            seen[base] = count
+            key = base if count == 1 else f"{base} #{count}"
+            indexed[key] = r
+        return indexed
+
+    map_a = _index_results(detail_a["results"])
+    map_b = _index_results(detail_b["results"])
 
     regressions: list[dict[str, Any]] = []
     fixes: list[dict[str, Any]] = []

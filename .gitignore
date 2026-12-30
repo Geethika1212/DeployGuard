@@ -1,0 +1,49 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+.venv/
+env/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# App runtime data
+*.db
+*.db-journal
+*.db-wal
+*.sqlite
+*.sqlite3
+reports/*.json
+reports/*.pdf
+reports/*.csv
+reports/*.md
+!reports/.gitkeep
+
+# Secrets & env
+.env
+.env.local
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+# Additional secrets
+.env.*
+!.env.example
+.streamlit/secrets.toml
+*.pem
+*.key
+
+# Logs
+*.log
+# SQLite temporary files
+*.db-shm
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite3-shm
+*.sqlite3-wal

@@ -1,0 +1,180 @@
+openapi: "3.0.3"
+info:
+  title: Sample Food Delivery API
+  version: "1.1.0"
+  description: Backward-compatible V1.1 contract with optional request field added.
+servers:
+  - url: https://staging-food.example.com
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    MenuItem:
+      type: object
+      required:
+        - id
+        - name
+        - price
+        - available
+      properties:
+        id:
+          type: integer
+          example: 101
+        name:
+          type: string
+          example: Margherita Pizza
+        price:
+          type: number
+          example: 12.99
+        available:
+          type: boolean
+          example: true
+    MenuResponse:
+      type: object
+      required:
+        - items
+        - count
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/MenuItem"
+        count:
+          type: integer
+          example: 1
+    OrderRequest:
+      type: object
+      required:
+        - item_id
+        - quantity
+      properties:
+        item_id:
+          type: integer
+          minimum: 1
+          example: 101
+        quantity:
+          type: integer
+          minimum: 1
+          maximum: 10
+          example: 5
+        coupon_code:
+          type: string
+          example: WELCOME10
+    OrderResponse:
+      type: object
+      required:
+        - order_id
+        - item_id
+        - quantity
+        - status
+        - total
+      properties:
+        order_id:
+          type: integer
+          example: 5001
+        item_id:
+          type: integer
+          example: 101
+        quantity:
+          type: integer
+          example: 5
+        status:
+          type: string
+          example: confirmed
+        total:
+          type: number
+          example: 64.95
+    UserProfile:
+      type: object
+      required:
+        - user_id
+        - name
+        - email
+      properties:
+        user_id:
+          type: integer
+          example: 42
+        name:
+          type: string
+          example: Ada Lovelace
+        email:
+          type: string
+          format: email
+          example: ada@example.com
+    DeleteOrderResponse:
+      type: object
+      required:
+        - order_id
+        - deleted
+      properties:
+        order_id:
+          type: integer
+          example: 5001
+        deleted:
+          type: boolean
+          example: true
+paths:
+  /menu:
+    get:
+      operationId: getMenu
+      summary: Browse available menu items
+      responses:
+        "200":
+          description: Menu item list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MenuResponse"
+  /order:
+    post:
+      operationId: createOrder
+      summary: Create a new food order
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OrderRequest"
+      responses:
+        "201":
+          description: Order created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderResponse"
+  /user:
+    get:
+      operationId: getUser
+      summary: Retrieve authenticated customer profile
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Customer profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserProfile"
+        "401":
+          description: Unauthorized
+  /order/{order_id}:
+    delete:
+      operationId: deleteOrder
+      summary: Cancel an order by ID
+      parameters:
+        - name: order_id
+          in: path
+          required: true
+          schema:
+            type: integer
+          example: 5001
+      responses:
+        "200":
+          description: Order cancelled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteOrderResponse"

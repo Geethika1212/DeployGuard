@@ -1,0 +1,46 @@
+name: Pre-Deploy API Contract & Health Audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  api-quality-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run automated unit & engine tests
+        run: pytest -v
+
+      # Example: Run Defect Simulation Lab verification (offline-safe reference check with strict 100% gate)
+      - name: Verify testing engine against clean lab reference
+        run: |
+          python cli.py --lab-variant clean --min-health-score 100 --fail-on-warn --no-save --output reports/lab_clean.json --pdf-output reports/lab_clean.pdf
+
+      # Example: Audit a real staging API from JSON config (replace config/sample_audit_config.json with your staging config)
+      # - name: Run pre-deploy staging API audit
+      #   env:
+      #     API_TEST_TOKEN: ${{ secrets.STAGING_API_TOKEN }}
+      #   run: |
+      #     python cli.py --config config/staging_audit.json --min-health-score 100 --fail-on-warn --no-save --output reports/staging_audit.json --pdf-output reports/staging_audit.pdf
+
+      - name: Upload audit reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-audit-reports
+          path: reports/

@@ -1,0 +1,23 @@
+{
+  "mode": "contract_free",
+  "project_name": "Public Example API Audit",
+  "min_health_score": 100,
+  "timeout_seconds": 10,
+  "requests": [
+    {
+      "name": "Get sample post",
+      "url": "https://jsonplaceholder.typicode.com/posts/1",
+      "method": "GET",
+      "expected_status_codes": [200],
+      "expected_fields": {
+        "userId": "integer",
+        "id": "integer",
+        "title": "string",
+        "body": "string"
+      },
+      "expect_json": true,
+      "max_latency_ms": 2000,
+      "latency_samples": 2
+    }
+  ]
+}

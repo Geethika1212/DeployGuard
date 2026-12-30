@@ -1,0 +1,59 @@
+"""Application configuration loaded from environment variables."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from dotenv import load_dotenv
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env")
+
+
+class Settings:
+    """Centralized runtime settings."""
+
+    APP_NAME: str = "DeployGuard"
+    APP_TAGLINE: str = "Detect Defects. Protect Deployment."
+    APP_SUBTITLE: str = "Pre-Deploy API Contract & Health Tester"
+    APP_VERSION: str = "1.0.0"
+    APP_ENV: str = os.getenv("APP_ENV", "development")
+    APP_HOST: str = os.getenv("APP_HOST", "127.0.0.1")
+    APP_PORT: int = int(os.getenv("APP_PORT", "8000"))
+
+    DATA_DIR: Path = BASE_DIR / "data"
+    DATABASE_PATH: Path = Path(
+        os.getenv("DATABASE_PATH", str(DATA_DIR / "api_health_tester.db"))
+    )
+    if not DATABASE_PATH.is_absolute():
+        DATABASE_PATH = (BASE_DIR / DATABASE_PATH).resolve()
+
+    REPORTS_DIR: Path = Path(os.getenv("REPORTS_DIR", str(BASE_DIR / "reports")))
+    if not REPORTS_DIR.is_absolute():
+        REPORTS_DIR = (BASE_DIR / REPORTS_DIR).resolve()
+
+    CONTRACTS_DIR: Path = BASE_DIR / "contracts"
+
+    # Security and HTTP execution limits
+    DEFAULT_TIMEOUT_SECONDS: float = float(os.getenv("DEFAULT_TIMEOUT_SECONDS", "10.0"))
+    MAX_TIMEOUT_SECONDS: float = float(os.getenv("MAX_TIMEOUT_SECONDS", "30.0"))
+    MAX_RESPONSE_SIZE_BYTES: int = int(
+        os.getenv("MAX_RESPONSE_SIZE_BYTES", str(5 * 1024 * 1024))
+    )
+    MAX_REDIRECTS: int = int(os.getenv("MAX_REDIRECTS", "5"))
+    MAX_LATENCY_SAMPLES: int = int(os.getenv("MAX_LATENCY_SAMPLES", "10"))
+    MAX_CONTRACT_SIZE_BYTES: int = int(
+        os.getenv("MAX_CONTRACT_SIZE_BYTES", str(2 * 1024 * 1024))
+    )
+
+    # Secret encryption key (optional env var; otherwise persisted locally in data/)
+    SECRET_KEY: str = os.getenv("SECRET_KEY", "")
+
+    def ensure_dirs(self) -> None:
+        self.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        self.DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        self.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        self.CONTRACTS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+settings = Settings()
+settings.ensure_dirs()

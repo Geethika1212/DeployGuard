@@ -17,8 +17,29 @@ class Settings:
     APP_SUBTITLE: str = "Pre-Deploy API Contract & Health Tester"
     APP_VERSION: str = "1.0.0"
     APP_ENV: str = os.getenv("APP_ENV", "development")
-    APP_HOST: str = os.getenv("APP_HOST", "127.0.0.1")
-    APP_PORT: int = int(os.getenv("APP_PORT", "8000"))
+    IS_CLOUD_MODE: bool = APP_ENV.strip().lower() in ("production", "prod", "cloud", "render")
+    APP_HOST: str = os.getenv("APP_HOST", "0.0.0.0" if os.getenv("PORT") else "127.0.0.1")
+    APP_PORT: int = int(os.getenv("PORT", os.getenv("APP_PORT", "8000")))
+
+    # Optional server-side API auth token (required in cloud/production mode)
+    API_AUTH_TOKEN: str = (
+        os.getenv("DEPLOYGUARD_API_TOKEN") or os.getenv("API_AUTH_TOKEN") or ""
+    ).strip()
+
+    # Additional allowed browser origins (comma-separated, e.g. Streamlit Community Cloud URL)
+    CORS_ALLOW_ORIGINS: tuple[str, ...] = tuple(
+        dict.fromkeys(
+            [
+                "http://localhost:8501",
+                "http://127.0.0.1:8501",
+                *[
+                    origin.strip().rstrip("/")
+                    for origin in os.getenv("CORS_ALLOW_ORIGINS", "").split(",")
+                    if origin.strip()
+                ],
+            ]
+        )
+    )
 
     DATA_DIR: Path = BASE_DIR / "data"
     DATABASE_PATH: Path = Path(
@@ -49,13 +70,20 @@ class Settings:
     SECRET_KEY: str = os.getenv("SECRET_KEY", "")
 
     # Administrator-only trusted local staging mode (exact loopback origins only; never editable via API/UI)
+    # Strictly disabled in cloud/production mode regardless of environment variables.
     ALLOW_TRUSTED_LOCAL_STAGING: bool = (
-        os.getenv("ALLOW_TRUSTED_LOCAL_STAGING", "false").strip().lower() in ("1", "true", "yes")
+        False
+        if IS_CLOUD_MODE
+        else os.getenv("ALLOW_TRUSTED_LOCAL_STAGING", "false").strip().lower() in ("1", "true", "yes")
     )
-    TRUSTED_LOCAL_STAGING_ORIGINS: tuple[str, ...] = tuple(
-        item.strip().rstrip("/")
-        for item in os.getenv("TRUSTED_LOCAL_STAGING_ORIGINS", "").split(",")
-        if item.strip()
+    TRUSTED_LOCAL_STAGING_ORIGINS: tuple[str, ...] = (
+        ()
+        if IS_CLOUD_MODE
+        else tuple(
+            item.strip().rstrip("/")
+            for item in os.getenv("TRUSTED_LOCAL_STAGING_ORIGINS", "").split(",")
+            if item.strip()
+        )
     )
 
     def ensure_dirs(self) -> None:

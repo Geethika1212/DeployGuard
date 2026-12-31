@@ -11,7 +11,7 @@ if str(ROOT_DIR) not in sys.path:
 
 import streamlit as st
 
-from frontend.api_client import APIClient, DEFAULT_API_BASE
+from frontend.api_client import APIClient, DEFAULT_API_BASE, get_runtime_config
 from frontend.components.styling import apply_custom_css
 
 APP_TITLE = "DeployGuard"
@@ -47,11 +47,31 @@ def get_logo_svg() -> str:
     return ""
 
 
+def get_api_base_url() -> str:
+    """Resolve backend API base URL from session, Streamlit secrets, or API_BASE_URL env var."""
+    configured = get_runtime_config("API_BASE_URL", DEFAULT_API_BASE).rstrip("/")
+    return st.session_state.get("api_base_url", configured or DEFAULT_API_BASE).rstrip("/")
+
+
+def get_api_auth_token() -> str:
+    """Resolve backend server-side auth token from Streamlit secrets or env var."""
+    return (
+        get_runtime_config("DEPLOYGUARD_API_TOKEN")
+        or get_runtime_config("API_AUTH_TOKEN")
+        or ""
+    )
+
+
+def get_demo_password() -> str:
+    """Resolve optional Streamlit frontend demo password from secrets or env var."""
+    return get_runtime_config("DEMO_PASSWORD", "")
+
+
 def get_api_client() -> APIClient:
-    """Return an APIClient pointing to the active backend URL in session state."""
-    base_url = st.session_state.get("api_base_url", DEFAULT_API_BASE)
+    """Return an APIClient pointing to the active backend URL with configured auth token."""
+    base_url = get_api_base_url()
     timeout = float(st.session_state.get("ui_request_timeout", 45.0))
-    return APIClient(base_url=base_url, timeout=timeout)
+    return APIClient(base_url=base_url, timeout=timeout, api_token=get_api_auth_token())
 
 
 def navigate_to(page_name: str, *, audit_id: int | None = None, project_id: int | None = None) -> None:

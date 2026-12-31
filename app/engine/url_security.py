@@ -103,9 +103,11 @@ def get_trusted_local_staging_origins() -> tuple[list[tuple[str, str, int, str]]
 
     Returns (valid_origins, rejected_entries).
     Each valid origin tuple is (scheme, hostname, effective_port, normalized_origin).
-    Only honored when settings.ALLOW_TRUSTED_LOCAL_STAGING is True.
+    Only honored when settings.ALLOW_TRUSTED_LOCAL_STAGING is True and not in cloud mode.
     Never permits private RFC1918 networks, link-local, or cloud metadata endpoints.
     """
+    if getattr(settings, "IS_CLOUD_MODE", False):
+        return [], []
     if not getattr(settings, "ALLOW_TRUSTED_LOCAL_STAGING", False):
         return [], []
 

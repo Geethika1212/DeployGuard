@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: deployguard-api
+    runtime: python
+    plan: free
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.7"
+      - key: APP_ENV
+        value: "production"
+      - key: ALLOW_TRUSTED_LOCAL_STAGING
+        value: "false"
+      - key: DATABASE_PATH
+        value: "/tmp/deployguard.db"
+      - key: REPORTS_DIR
+        value: "/tmp/deployguard_reports"
+      - key: DEPLOYGUARD_API_TOKEN
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: CORS_ALLOW_ORIGINS
+        sync: false

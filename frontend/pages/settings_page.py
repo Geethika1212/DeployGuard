@@ -4,7 +4,7 @@ from __future__ import annotations
 import streamlit as st
 
 from frontend.api_client import APIClient, BackendError, DEFAULT_API_BASE
-from frontend.bootstrap import ensure_standalone_page
+from frontend.bootstrap import ensure_standalone_page, get_api_auth_token, get_api_base_url
 from frontend.components.cards import kpi_card, page_header
 
 
@@ -17,14 +17,14 @@ def render(client: APIClient) -> None:
 
     # Backend Connection Panel
     st.markdown('<div class="qa-section-title">Backend Connection</div>', unsafe_allow_html=True)
-    current_url = st.session_state.get("api_base_url", DEFAULT_API_BASE)
+    current_url = get_api_base_url()
     b1, b2, b3 = st.columns([2.1, 1.3, 0.9])
     new_url = b1.text_input("FastAPI Backend URL", value=current_url, key="settings_backend_url")
     if b2.button("Save & Test", type="primary", width="stretch", key="settings_test_conn"):
         cleaned_url = new_url.strip().rstrip("/")
         if cleaned_url.startswith(("http://", "https://")):
             st.session_state["api_base_url"] = cleaned_url
-            test_client = APIClient(base_url=cleaned_url, timeout=5.0)
+            test_client = APIClient(base_url=cleaned_url, timeout=5.0, api_token=get_api_auth_token())
             try:
                 h = test_client.health()
                 st.success(f"Connected to {cleaned_url} — v{h.get('version', '1.0.0')} ({h.get('status')})")

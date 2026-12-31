@@ -6,7 +6,20 @@ from typing import Any
 
 import requests
 
-DEFAULT_API_BASE = os.getenv("API_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
+def get_runtime_config(key: str, default: str = "") -> str:
+    """Read config from Streamlit secrets (if present) first, then environment variables."""
+    try:
+        import streamlit as st
+
+        if key in st.secrets:
+            val = st.secrets[key]
+            return str(val).strip()
+    except Exception:
+        pass
+    return (os.getenv(key, default) or "").strip()
+
+
+DEFAULT_API_BASE = (os.getenv("API_BASE_URL") or "http://127.0.0.1:8000").rstrip("/")
 
 
 class BackendError(RuntimeError):
@@ -19,15 +32,24 @@ class BackendError(RuntimeError):
 
 
 class APIClient:
-    def __init__(self, base_url: str = DEFAULT_API_BASE, timeout: float = 45.0) -> None:
+    def __init__(
+        self,
+        base_url: str = DEFAULT_API_BASE,
+        timeout: float = 45.0,
+        api_token: str = "",
+    ) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self.api_token = (api_token or "").strip()
 
     def _request(self, method: str, path: str, **kwargs: Any) -> Any:
         url = f"{self.base_url}{path}"
         timeout = kwargs.pop("timeout", self.timeout)
+        headers = dict(kwargs.pop("headers", None) or {})
+        if self.api_token and "authorization" not in {k.lower() for k in headers}:
+            headers["Authorization"] = f"Bearer {self.api_token}"
         try:
-            resp = requests.request(method, url, timeout=timeout, **kwargs)
+            resp = requests.request(method, url, timeout=timeout, headers=headers, **kwargs)
         except requests.RequestException as exc:
             raise BackendError(
                 f"Cannot reach backend at {self.base_url}. Ensure FastAPI is running. Details: {exc}"
